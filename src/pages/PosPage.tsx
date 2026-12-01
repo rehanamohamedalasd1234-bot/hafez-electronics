@@ -14,6 +14,7 @@ import {
   WalletCards,
 } from 'lucide-react';
 import type { Product, SalesInvoice } from '../data/mock';
+import { supabase } from '../lib/supabase';
 
 type CartLine = { product: Product; quantity: number };
 type PaymentMethod = 'cash' | 'card' | 'transfer';
@@ -22,6 +23,7 @@ type PosPageProps = {
   products: Product[];
   setProducts: React.Dispatch<React.SetStateAction<Product[]>>;
   setSales: React.Dispatch<React.SetStateAction<SalesInvoice[]>>;
+  activeBusinessId: string | null;
 };
 
 const money = (value: number) => `${new Intl.NumberFormat('ar-SA', { maximumFractionDigits: 0 }).format(value)} ر.س`;
@@ -32,7 +34,7 @@ const paymentLabels: Record<PaymentMethod, string> = {
   transfer: 'تحويل بنكي',
 };
 
-export default function PosPage({ products, setProducts, setSales }: PosPageProps) {
+export default function PosPage({ products, setProducts, setSales, activeBusinessId }: PosPageProps) {
   const [query, setQuery] = useState('');
   const [cart, setCart] = useState<CartLine[]>([]);
   const [discount, setDiscount] = useState(0);
@@ -82,7 +84,7 @@ export default function PosPage({ products, setProducts, setSales }: PosPageProp
       : line));
   };
 
-  const createSale = () => {
+  const createSale = async () => {
     if (!cart.length) {
       window.alert('أضف منتجاً واحداً على الأقل إلى الفاتورة.');
       return;
@@ -93,6 +95,14 @@ export default function PosPage({ products, setProducts, setSales }: PosPageProp
     }
 
     const invoiceId = `#INV-${Date.now()}`;
+    if (supabase && !activeBusinessId) { window.alert('اختر نشاطاً أولاً.'); return; }
+    if (supabase) {
+      const { error } = await supabase.from('sales_invoices').insert({ id: invoiceId, business_id: activeBusinessId, invoice_date: today(), total, cost_total: cart.reduce((sum, line) => sum + line.product.cost * line.quantity, 0), customer: customer.trim() || 'عميل نقدي', phone: phone.trim(), payment_method: paymentMethod, items_count: cart.reduce((sum, line) => sum + line.quantity, 0), discount: safeDiscount, tax });
+      if (error) { window.alert(`تعذر حفظ فاتورة البيع: ${error.message}`); return; }
+      const client = supabase;
+      const { error: stockError } = await Promise.all(cart.map((line) => client.from('products').update({ stock: line.product.stock - line.quantity }).eq('id', line.product.id).eq('business_id', activeBusinessId))).then((results) => ({ error: results.find((result) => result.error)?.error ?? null }));
+      if (stockError) { window.alert(`تم حفظ الفاتورة لكن تعذر تحديث المخزون: ${stockError.message}`); return; }
+    }
     setProducts((current) => current.map((product) => {
       const line = cart.find((item) => item.product.id === product.id);
       return line ? { ...product, stock: product.stock - line.quantity } : product;

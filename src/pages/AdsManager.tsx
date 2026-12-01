@@ -7,7 +7,7 @@ type AdForm = Omit<Ad, 'id'>;
 
 type AdsManagerProps = {
   ads: Ad[];
-  onSave: (ad: Ad) => void;
+  onSave: (ad: Ad, file?: File | null) => void | Promise<void>;
   onToggle: (id: string) => void;
   onDelete: (id: string) => void;
 };
@@ -105,12 +105,12 @@ export default function AdsManager({
     setFileError('');
     try {
       const url = selectedFile ? await saveLocalMedia(selectedFile) : form.url;
-      onSave({
+      await onSave({
         id: editingId ?? `ad-${Date.now()}`,
         ...form,
         url,
         duration_seconds: Math.max(1, Number(form.duration_seconds)),
-      });
+      }, selectedFile);
       if (selectedFile && isLocalMediaReference(form.url)) {
         void deleteLocalMedia(form.url).catch(() => undefined);
       }

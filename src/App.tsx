@@ -168,6 +168,22 @@ function AppStateLayout() {
   }, [activeBusinessId, setSettings]);
 
   useEffect(() => {
+    if (!supabase || !activeBusinessId || !window.location.pathname.startsWith('/admin')) return;
+    let active = true;
+    void Promise.all([
+      supabase.from('ads').select('id,type,url,title,duration_seconds,start_date,end_date,is_active').eq('business_id', activeBusinessId).order('start_date'),
+      supabase.from('purchase_invoices').select('id,invoice_date,supplier,product_name,quantity,unit_cost,total').eq('business_id', activeBusinessId).order('created_at', { ascending: false }),
+      supabase.from('sales_invoices').select('id,invoice_date,total,cost_total,customer,phone,payment_method,items_count,discount,tax').eq('business_id', activeBusinessId).order('created_at', { ascending: false }),
+    ]).then(([adsResult, purchasesResult, salesResult]) => {
+      if (!active) return;
+      if (!adsResult.error && adsResult.data) setAds(adsResult.data as Ad[]);
+      if (!purchasesResult.error && purchasesResult.data) setPurchases(purchasesResult.data.map((row) => ({ id: row.id, date: row.invoice_date, supplier: row.supplier, productName: row.product_name, quantity: row.quantity, unitCost: Number(row.unit_cost), total: Number(row.total) })));
+      if (!salesResult.error && salesResult.data) setSales(salesResult.data.map((row) => ({ id: row.id, date: row.invoice_date, total: Number(row.total), cost_total: Number(row.cost_total), customer: row.customer ?? undefined, phone: row.phone ?? undefined, payment_method: row.payment_method as SalesInvoice['payment_method'], items_count: row.items_count ?? undefined, discount: Number(row.discount), tax: Number(row.tax) })));
+    });
+    return () => { active = false; };
+  }, [activeBusinessId, setAds, setPurchases, setSales]);
+
+  useEffect(() => {
     if (!supabase) return;
     let active = true;
     const isAdmin = window.location.pathname.startsWith('/admin');
@@ -218,8 +234,8 @@ function AppStateLayout() {
 }
 
 function PosRoute() {
-  const { products, setProducts, setSales } = useAppData();
-  return <PosPage products={products} setProducts={setProducts} setSales={setSales} />;
+  const { products, setProducts, setSales, activeBusinessId } = useAppData();
+  return <PosPage products={products} setProducts={setProducts} setSales={setSales} activeBusinessId={activeBusinessId} />;
 }
 
 function OnlineOrdersPage() {
@@ -478,9 +494,9 @@ function InventoryPage() {
 }
 
 function PurchaseInvoicesPage() {
-  const { products, setProducts, purchases, setPurchases } = useAppData();
+  const { products, setProducts, purchases, setPurchases, activeBusinessId } = useAppData();
   const [productId, setProductId] = useState(products[0]?.id ?? 0); const [quantity, setQuantity] = useState(1); const [unitCost, setUnitCost] = useState(products[0]?.cost ?? 0); const [supplier, setSupplier] = useState(''); const selectedProduct = products.find((item) => item.id === productId);
-  const submitPurchase = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); if (!selectedProduct || quantity < 1 || unitCost < 0) return; const invoice: PurchaseInvoice = { id: `#PUR-${Date.now()}`, date: today(), supplier: supplier.trim() || 'مورد نقدي', productName: selectedProduct.name, quantity, unitCost, total: quantity * unitCost }; setProducts((current) => current.map((item) => item.id === productId ? { ...item, stock: item.stock + quantity, cost: unitCost } : item)); setPurchases((current) => [invoice, ...current]); setQuantity(1); setSupplier(''); window.alert('تم تسجيل فاتورة الشراء وزيادة المخزون.'); };
+  const submitPurchase = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); if (!selectedProduct || quantity < 1 || unitCost < 0 || !activeBusinessId) return; const invoice: PurchaseInvoice = { id: `#PUR-${Date.now()}`, date: today(), supplier: supplier.trim() || 'مورد نقدي', productName: selectedProduct.name, quantity, unitCost, total: quantity * unitCost }; if (supabase) { const { error } = await supabase.from('purchase_invoices').insert({ id: invoice.id, business_id: activeBusinessId, invoice_date: invoice.date, supplier: invoice.supplier, product_id: selectedProduct.id, product_name: invoice.productName, quantity, unit_cost: unitCost, total: invoice.total }); if (error) { window.alert(`تعذر حفظ فاتورة الشراء: ${error.message}`); return; } const stockUpdate = await supabase.from('products').update({ stock: selectedProduct.stock + quantity, cost: unitCost }).eq('id', productId).eq('business_id', activeBusinessId); if (stockUpdate.error) { window.alert(`تم حفظ الفاتورة لكن تعذر تحديث المخزون: ${stockUpdate.error.message}`); return; } } setProducts((current) => current.map((item) => item.id === productId ? { ...item, stock: item.stock + quantity, cost: unitCost } : item)); setPurchases((current) => [invoice, ...current]); setQuantity(1); setSupplier(''); window.alert('تم تسجيل فاتورة الشراء وزيادة المخزون.'); };
   return <><form onSubmit={submitPurchase} className="panel grid max-w-3xl gap-4 p-5 sm:grid-cols-2"><h2 className="font-bold sm:col-span-2">إدخال فاتورة شراء</h2><label className="text-sm sm:col-span-2">المنتج<select value={productId} onChange={(event) => { const id = Number(event.target.value); setProductId(id); setUnitCost(products.find((item) => item.id === id)?.cost ?? 0); }} className="mt-1 h-11 w-full rounded-lg border border-slate-200 bg-white px-3">{products.map((product) => <option key={product.id} value={product.id}>{product.name} · المخزون {product.stock}</option>)}</select></label><label className="text-sm">المورد<input value={supplier} onChange={(e) => setSupplier(e.target.value)} className="mt-1 h-11 w-full rounded-lg border border-slate-200 px-3" placeholder="اسم المورد" /></label><label className="text-sm">الكمية المشتراة<input type="number" min="1" required value={quantity} onChange={(e) => setQuantity(Number(e.target.value))} className="mt-1 h-11 w-full rounded-lg border border-slate-200 px-3" /></label><label className="text-sm">تكلفة الوحدة<input type="number" min="0" required value={unitCost} onChange={(e) => setUnitCost(Number(e.target.value))} className="mt-1 h-11 w-full rounded-lg border border-slate-200 px-3" /></label><p className="self-end font-bold">الإجمالي: {money(quantity * unitCost)}</p><button className="rounded-xl bg-orange-500 px-5 py-3 text-sm font-semibold text-white sm:col-span-2">حفظ الفاتورة وزيادة المخزون</button></form><section className="panel overflow-x-auto"><h2 className="p-5 font-bold">سجل فواتير الشراء</h2><table className="w-full min-w-[650px] text-right text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="p-4">رقم الفاتورة</th><th className="p-4">التاريخ</th><th className="p-4">المورد</th><th className="p-4">الصنف والكمية</th><th className="p-4">الإجمالي</th></tr></thead><tbody className="divide-y divide-slate-100">{purchases.map((invoice) => <tr key={invoice.id}><td className="p-4">{invoice.id}</td><td className="p-4">{invoice.date}</td><td className="p-4">{invoice.supplier}</td><td className="p-4">{invoice.productName} × {invoice.quantity}</td><td className="p-4 font-semibold">{money(invoice.total)}</td></tr>)}</tbody></table></section></>;
 }
 
@@ -490,7 +506,25 @@ function ReportsPage() {
 }
 
 function AdsPage() {
-  const { ads, setAds } = useAppData(); const saveAd = (ad: Ad) => { setAds((current) => current.some((item) => item.id === ad.id) ? current.map((item) => item.id === ad.id ? ad : item) : [ad, ...current]); }; const toggleAd = (id: string) => { setAds((current) => current.map((ad) => ad.id === id ? { ...ad, is_active: !ad.is_active } : ad)); }; const deleteAd = (id: string) => { setAds((current) => current.filter((ad) => ad.id !== id)); };
+  const { ads, setAds, activeBusinessId } = useAppData();
+  const saveAd = async (ad: Ad, file?: File | null) => {
+    if (!activeBusinessId) return;
+    let url = ad.url;
+    if (supabase && file) {
+      const path = `${activeBusinessId}/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
+      const upload = await supabase.storage.from('ads-media').upload(path, file, { contentType: file.type, upsert: false });
+      if (upload.error) { window.alert(`تعذر رفع الإعلان: ${upload.error.message}`); return; }
+      url = supabase.storage.from('ads-media').getPublicUrl(path).data.publicUrl;
+    }
+    const next = { ...ad, url };
+    if (supabase) {
+      const { error } = await supabase.from('ads').upsert({ ...next, business_id: activeBusinessId });
+      if (error) { window.alert(`تعذر حفظ الإعلان: ${error.message}`); return; }
+    }
+    setAds((current) => current.some((item) => item.id === next.id) ? current.map((item) => item.id === next.id ? next : item) : [next, ...current]);
+  };
+  const toggleAd = async (id: string) => { const ad = ads.find((item) => item.id === id); if (!ad) return; const next = { ...ad, is_active: !ad.is_active }; if (supabase) await supabase.from('ads').update({ is_active: next.is_active }).eq('id', id).eq('business_id', activeBusinessId); setAds((current) => current.map((item) => item.id === id ? next : item)); };
+  const deleteAd = async (id: string) => { if (supabase) await supabase.from('ads').delete().eq('id', id).eq('business_id', activeBusinessId); setAds((current) => current.filter((ad) => ad.id !== id)); };
   return <AdsManager ads={ads} onSave={saveAd} onToggle={toggleAd} onDelete={deleteAd} />;
 }
 

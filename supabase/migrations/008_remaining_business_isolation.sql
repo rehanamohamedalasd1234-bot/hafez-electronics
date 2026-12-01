@@ -75,3 +75,13 @@ drop policy if exists "public can read store settings" on public.store_settings;
 drop policy if exists "authenticated can manage store settings" on public.store_settings;
 create policy "public can read store settings" on public.store_settings for select to public using (true);
 create policy "members can manage store settings" on public.store_settings for all to authenticated using (public.is_business_member(business_id)) with check (public.is_business_member(business_id));
+
+insert into storage.buckets (id, name, public)
+values ('ads-media', 'ads-media', true)
+on conflict (id) do update set public = true;
+create policy "members can upload ads media" on storage.objects for insert to authenticated
+with check (bucket_id = 'ads-media' and public.is_business_member((storage.foldername(name))[1]::uuid));
+create policy "members can update ads media" on storage.objects for update to authenticated
+using (bucket_id = 'ads-media' and public.is_business_member((storage.foldername(name))[1]::uuid))
+with check (bucket_id = 'ads-media' and public.is_business_member((storage.foldername(name))[1]::uuid));
+create policy "public can view ads media" on storage.objects for select to public using (bucket_id = 'ads-media');
