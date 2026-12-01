@@ -42,6 +42,7 @@ import {
 } from './data/mock';
 import type { OnlineOrder } from './pages/VisitorStore';
 import { supabase } from './lib/supabase';
+import OwnerLoginPage from './pages/OwnerLoginPage';
 
 type AppData = {
   products: Product[];
@@ -57,6 +58,8 @@ type AppData = {
   businesses: Business[];
   activeBusinessId: string | null;
   setActiveBusinessId: React.Dispatch<React.SetStateAction<string | null>>;
+  sessionUser: { id: string; email?: string } | null;
+  signOut: () => Promise<void>;
 };
 
 type Business = { id: string; name: string; slug: string; business_type: string; role: string };
@@ -136,6 +139,8 @@ export default function App() {
 }
 
 function AppStateLayout() {
+  const [sessionUser, setSessionUser] = useState<{ id: string; email?: string } | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [products, setProducts] = usePersistentState('hafez-products', initialProducts, (saved) => saved.map((product) => ({
     ...initialProducts.find((item) => item.id === product.id),
     ...product,
@@ -148,6 +153,13 @@ function AppStateLayout() {
   const [settings, setSettings] = usePersistentState<StoreSettings>('hafez-store-settings', { storeName: 'حافظ للإلكترونيات الحديثة', storeTagline: 'كل ما تحتاجه من التقنية الحديثة', phone: '' });
 
   useEffect(() => {
+    if (!supabase) { setAuthLoading(false); return; }
+    void supabase.auth.getSession().then(({ data }) => { setSessionUser(data.session?.user ? { id: data.session.user.id, email: data.session.user.email } : null); setAuthLoading(false); });
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => setSessionUser(session?.user ? { id: session.user.id, email: session.user.email } : null));
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
     if (!supabase || !window.location.pathname.startsWith('/admin')) return;
     let active = true;
     void supabase.from('business_members').select('role,businesses(id,name,slug,business_type)').order('created_at').then(({ data }) => {
@@ -158,7 +170,7 @@ function AppStateLayout() {
       if (next.length && !next.some((business) => business.id === activeBusinessId)) setActiveBusinessId(next[0].id);
     });
     return () => { active = false; };
-  }, [activeBusinessId, setActiveBusinessId]);
+  }, [activeBusinessId, setActiveBusinessId, sessionUser]);
 
   useEffect(() => {
     if (!supabase || !activeBusinessId) return;
@@ -230,8 +242,11 @@ function AppStateLayout() {
     businesses,
     activeBusinessId,
     setActiveBusinessId,
+    sessionUser,
+    signOut: async () => { await supabase?.auth.signOut(); },
   };
-
+  if (authLoading && window.location.pathname.startsWith('/admin')) return <main className="grid min-h-screen place-items-center">جارٍ التحقق من الجلسة...</main>;
+  if (!sessionUser && window.location.pathname.startsWith('/admin')) return <OwnerLoginPage />;
   return <Outlet context={context} />;
 }
 
@@ -343,11 +358,11 @@ function AdminLayout() {
           <div className="flex items-center gap-3">
             {appData.businesses.length > 0 && <label className="flex items-center gap-2 text-xs font-semibold text-slate-600"><span className="hidden sm:inline">النشاط الحالي</span><select value={appData.activeBusinessId ?? ''} onChange={(event) => appData.setActiveBusinessId(event.target.value || null)} className="h-10 max-w-[180px] rounded-lg border border-slate-200 bg-white px-2 text-sm"><option value="" disabled>اختر النشاط</option>{appData.businesses.map((business) => <option key={business.id} value={business.id}>{business.name}</option>)}</select></label>}
             {activeBusiness && <span className="hidden rounded-full bg-orange-50 px-3 py-2 text-xs text-orange-700 md:inline">/{activeBusiness.slug}</span>}
-            <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">دخول مفتوح</span>
+            {appData.sessionUser?.email && <span className="hidden text-xs text-slate-500 md:inline">{appData.sessionUser.email}</span>}
+            <button onClick={() => void appData.signOut()} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700">تسجيل الخروج</button>
           </div>
         </header>
         <div className="mx-auto max-w-[1400px] space-y-5 p-4 sm:p-7">
-          <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900">تنبيه: لوحة الإدارة مفتوحة بدون تسجيل دخول؛ أي شخص يصل إلى هذا الرابط يستطيع استخدامها.</p>
           <Outlet context={appData} />
         </div>
       </main>
@@ -427,15 +442,21 @@ function BusinessPage() {
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [type, setType] = useState('electronics');
-  const [businesses, setBusinesses] = useState<{ id: string; name: string; slug: string; business_type: string; role: string }[]>([]);
+  const [businesses, setBusinesses] = useState<{ id: string; name: string; slug: string; business_type: string; role: string; status?: string; rejection_reason?: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
   const load = async () => {
     if (!supabase) { setLoading(false); return; }
-    const { data } = await supabase.from('business_members').select('role,businesses(id,name,slug,business_type)').order('created_at');
-    const rows = (data ?? []) as unknown as { role: string; businesses: { id: string; name: string; slug: string; business_type: string } }[];
-    setBusinesses(rows.filter((row) => row.businesses).map((row) => ({ ...row.businesses, role: row.role })));
+    const { data: ownerCheck } = await supabase.rpc('is_platform_owner');
+    if (ownerCheck === true) {
+      const { data } = await supabase.from('businesses').select('id,name,slug,business_type,status,rejection_reason').order('created_at');
+      setBusinesses((data ?? []).map((row) => ({ ...row, role: 'platform-owner' })));
+    } else {
+      const { data } = await supabase.from('business_members').select('role,businesses(id,name,slug,business_type,status,rejection_reason)').order('created_at');
+      const rows = (data ?? []) as unknown as { role: string; businesses: { id: string; name: string; slug: string; business_type: string; status?: string; rejection_reason?: string } }[];
+      setBusinesses(rows.filter((row) => row.businesses).map((row) => ({ ...row.businesses, role: row.role })));
+    }
     setLoading(false);
   };
   useEffect(() => { void load(); }, []);
@@ -459,7 +480,12 @@ function BusinessPage() {
       window.prompt('انسخ رابط المتجر:', url);
     }
   };
-  return <section className="space-y-5" dir="rtl"><div><h2 className="text-2xl font-bold">النشاط والحسابات</h2><p className="mt-1 text-sm text-slate-500">كل نشاط مستقل بمنتجاته ومخزونه وطلباته وتقاريره.</p></div><form onSubmit={create} className="panel grid max-w-2xl gap-4 p-6 sm:grid-cols-2"><h3 className="font-bold sm:col-span-2">إنشاء نشاط جديد وربط الحساب الحالي به</h3><label className="text-sm font-semibold sm:col-span-2">اسم النشاط<input required value={name} onChange={(event) => setName(event.target.value)} className="mt-2 h-11 w-full rounded-lg border px-3 font-normal" placeholder="مثال: متجر المنظفات" /></label><label className="text-sm font-semibold">الرابط المختصر<input required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} onChange={(event) => setSlug(event.target.value.toLowerCase())} className="mt-2 h-11 w-full rounded-lg border px-3 font-normal" placeholder="cleaning-shop" /><span className="mt-1 block text-xs font-normal text-slate-500">حروف إنجليزية صغيرة وأرقام وشرطة فقط</span></label><label className="text-sm font-semibold">نوع النشاط<select value={type} onChange={(event) => setType(event.target.value)} className="mt-2 h-11 w-full rounded-lg border bg-white px-3 font-normal"><option value="electronics">إلكترونيات</option><option value="cleaning">منظفات</option><option value="clothing">ملابس</option><option value="restaurant">مطعم</option><option value="other">نشاط آخر</option></select></label><button disabled={saving} className="rounded-xl bg-orange-500 px-5 py-3 font-bold text-white disabled:opacity-50 sm:col-span-2">{saving ? 'جارٍ الإنشاء...' : 'إنشاء وربط النشاط'}</button></form><section className="panel p-6"><h3 className="font-bold">الأنشطة المرتبطة بحسابك</h3>{loading ? <p className="mt-4 text-sm text-slate-500">جارٍ التحميل...</p> : businesses.length ? <div className="mt-4 grid gap-3 sm:grid-cols-2">{businesses.map((business) => <div key={business.id} className="rounded-xl border p-4"><p className="font-bold">{business.name}</p><p className="mt-1 text-sm text-slate-500">/{business.slug} · {business.business_type} · صلاحية {business.role}</p><div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => void copyStoreUrl(business.slug)} className="inline-flex items-center gap-2 rounded-lg bg-orange-500 px-3 py-2 text-xs font-semibold text-white">{copiedSlug === business.slug ? 'تم نسخ الرابط' : 'نسخ رابط المتجر'}<Copy size={14} /></button><a href={storeUrl(business.slug)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold text-slate-700">فتح المتجر<ExternalLink size={14} /></a></div><p className="mt-2 break-all text-xs text-slate-400">{storeUrl(business.slug)}</p></div>)}</div> : <p className="mt-4 text-sm text-slate-500">لم يتم ربط أي نشاط بهذا الحساب بعد.</p>}</section></section>;
+  const changeStatus = async (businessId: string, status: 'approved' | 'rejected' | 'suspended') => {
+    if (!supabase) return;
+    const { error } = await supabase.rpc('set_business_status', { p_business_id: businessId, p_status: status, p_reason: '' });
+    if (error) window.alert(`تعذر تحديث الحالة: ${error.message}`); else await load();
+  };
+  return <section className="space-y-5" dir="rtl"><div><h2 className="text-2xl font-bold">النشاط والحسابات</h2><p className="mt-1 text-sm text-slate-500">كل نشاط مستقل بمنتجاته ومخزونه وطلباته وتقاريره.</p></div><form onSubmit={create} className="panel grid max-w-2xl gap-4 p-6 sm:grid-cols-2"><h3 className="font-bold sm:col-span-2">إنشاء نشاط جديد وربط الحساب الحالي به</h3><label className="text-sm font-semibold sm:col-span-2">اسم النشاط<input required value={name} onChange={(event) => setName(event.target.value)} className="mt-2 h-11 w-full rounded-lg border px-3 font-normal" placeholder="مثال: متجر المنظفات" /></label><label className="text-sm font-semibold">الرابط المختصر<input required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} onChange={(event) => setSlug(event.target.value.toLowerCase())} className="mt-2 h-11 w-full rounded-lg border px-3 font-normal" placeholder="cleaning-shop" /><span className="mt-1 block text-xs font-normal text-slate-500">حروف إنجليزية صغيرة وأرقام وشرطة فقط</span></label><label className="text-sm font-semibold">نوع النشاط<select value={type} onChange={(event) => setType(event.target.value)} className="mt-2 h-11 w-full rounded-lg border bg-white px-3 font-normal"><option value="electronics">إلكترونيات</option><option value="cleaning">منظفات</option><option value="clothing">ملابس</option><option value="restaurant">مطعم</option><option value="other">نشاط آخر</option></select></label><button disabled={saving} className="rounded-xl bg-orange-500 px-5 py-3 font-bold text-white disabled:opacity-50 sm:col-span-2">{saving ? 'جارٍ الإنشاء...' : 'إنشاء وربط النشاط'}</button></form><section className="panel p-6"><h3 className="font-bold">الأنشطة المرتبطة بحسابك</h3>{loading ? <p className="mt-4 text-sm text-slate-500">جارٍ التحميل...</p> : businesses.length ? <div className="mt-4 grid gap-3 sm:grid-cols-2">{businesses.map((business) => <div key={business.id} className="rounded-xl border p-4"><p className="font-bold">{business.name}</p><p className="mt-1 text-sm text-slate-500">/{business.slug} · {business.business_type} · صلاحية {business.role}</p><p className={`mt-2 text-xs font-semibold ${business.status === 'approved' ? 'text-emerald-600' : business.status === 'rejected' ? 'text-rose-600' : 'text-amber-600'}`}>الحالة: {business.status === 'approved' ? 'مفعّل' : business.status === 'rejected' ? 'مرفوض' : business.status === 'suspended' ? 'موقوف' : 'بانتظار موافقة المالك'}</p>{business.role === 'platform-owner' && business.status !== 'approved' && <button type="button" onClick={() => void changeStatus(business.id, 'approved')} className="mt-3 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white">موافقة وتشغيل النشاط</button>}<div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => void copyStoreUrl(business.slug)} className="inline-flex items-center gap-2 rounded-lg bg-orange-500 px-3 py-2 text-xs font-semibold text-white">{copiedSlug === business.slug ? 'تم نسخ الرابط' : 'نسخ رابط المتجر'}<Copy size={14} /></button><a href={storeUrl(business.slug)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold text-slate-700">فتح المتجر<ExternalLink size={14} /></a></div><p className="mt-2 break-all text-xs text-slate-400">{storeUrl(business.slug)}</p></div>)}</div> : <p className="mt-4 text-sm text-slate-500">لم يتم ربط أي نشاط بهذا الحساب بعد.</p>}</section></section>;
 }
 
 function InventoryPage() {
