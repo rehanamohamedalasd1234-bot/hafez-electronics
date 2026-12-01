@@ -4,6 +4,8 @@ import {
   ArrowRight,
   Boxes,
   ClipboardList,
+  Copy,
+  ExternalLink,
   LayoutDashboard,
   Menu,
   ShoppingBag,
@@ -428,6 +430,7 @@ function BusinessPage() {
   const [businesses, setBusinesses] = useState<{ id: string; name: string; slug: string; business_type: string; role: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
   const load = async () => {
     if (!supabase) { setLoading(false); return; }
     const { data } = await supabase.from('business_members').select('role,businesses(id,name,slug,business_type)').order('created_at');
@@ -445,7 +448,18 @@ function BusinessPage() {
     else { setName(''); setSlug(''); window.alert('تم إنشاء النشاط وربط حسابك به.'); await load(); }
     setSaving(false);
   };
-  return <section className="space-y-5" dir="rtl"><div><h2 className="text-2xl font-bold">النشاط والحسابات</h2><p className="mt-1 text-sm text-slate-500">كل نشاط مستقل بمنتجاته ومخزونه وطلباته وتقاريره.</p></div><form onSubmit={create} className="panel grid max-w-2xl gap-4 p-6 sm:grid-cols-2"><h3 className="font-bold sm:col-span-2">إنشاء نشاط جديد وربط الحساب الحالي به</h3><label className="text-sm font-semibold sm:col-span-2">اسم النشاط<input required value={name} onChange={(event) => setName(event.target.value)} className="mt-2 h-11 w-full rounded-lg border px-3 font-normal" placeholder="مثال: متجر المنظفات" /></label><label className="text-sm font-semibold">الرابط المختصر<input required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} onChange={(event) => setSlug(event.target.value.toLowerCase())} className="mt-2 h-11 w-full rounded-lg border px-3 font-normal" placeholder="cleaning-shop" /><span className="mt-1 block text-xs font-normal text-slate-500">حروف إنجليزية صغيرة وأرقام وشرطة فقط</span></label><label className="text-sm font-semibold">نوع النشاط<select value={type} onChange={(event) => setType(event.target.value)} className="mt-2 h-11 w-full rounded-lg border bg-white px-3 font-normal"><option value="electronics">إلكترونيات</option><option value="cleaning">منظفات</option><option value="clothing">ملابس</option><option value="restaurant">مطعم</option><option value="other">نشاط آخر</option></select></label><button disabled={saving} className="rounded-xl bg-orange-500 px-5 py-3 font-bold text-white disabled:opacity-50 sm:col-span-2">{saving ? 'جارٍ الإنشاء...' : 'إنشاء وربط النشاط'}</button></form><section className="panel p-6"><h3 className="font-bold">الأنشطة المرتبطة بحسابك</h3>{loading ? <p className="mt-4 text-sm text-slate-500">جارٍ التحميل...</p> : businesses.length ? <div className="mt-4 grid gap-3 sm:grid-cols-2">{businesses.map((business) => <div key={business.id} className="rounded-xl border p-4"><p className="font-bold">{business.name}</p><p className="mt-1 text-sm text-slate-500">/{business.slug} · {business.business_type} · صلاحية {business.role}</p></div>)}</div> : <p className="mt-4 text-sm text-slate-500">لم يتم ربط أي نشاط بهذا الحساب بعد.</p>}</section></section>;
+  const storeUrl = (businessSlug: string) => `${window.location.origin}/store/${businessSlug}`;
+  const copyStoreUrl = async (businessSlug: string) => {
+    const url = storeUrl(businessSlug);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedSlug(businessSlug);
+      window.setTimeout(() => setCopiedSlug((current) => current === businessSlug ? null : current), 1800);
+    } catch {
+      window.prompt('انسخ رابط المتجر:', url);
+    }
+  };
+  return <section className="space-y-5" dir="rtl"><div><h2 className="text-2xl font-bold">النشاط والحسابات</h2><p className="mt-1 text-sm text-slate-500">كل نشاط مستقل بمنتجاته ومخزونه وطلباته وتقاريره.</p></div><form onSubmit={create} className="panel grid max-w-2xl gap-4 p-6 sm:grid-cols-2"><h3 className="font-bold sm:col-span-2">إنشاء نشاط جديد وربط الحساب الحالي به</h3><label className="text-sm font-semibold sm:col-span-2">اسم النشاط<input required value={name} onChange={(event) => setName(event.target.value)} className="mt-2 h-11 w-full rounded-lg border px-3 font-normal" placeholder="مثال: متجر المنظفات" /></label><label className="text-sm font-semibold">الرابط المختصر<input required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value={slug} onChange={(event) => setSlug(event.target.value.toLowerCase())} className="mt-2 h-11 w-full rounded-lg border px-3 font-normal" placeholder="cleaning-shop" /><span className="mt-1 block text-xs font-normal text-slate-500">حروف إنجليزية صغيرة وأرقام وشرطة فقط</span></label><label className="text-sm font-semibold">نوع النشاط<select value={type} onChange={(event) => setType(event.target.value)} className="mt-2 h-11 w-full rounded-lg border bg-white px-3 font-normal"><option value="electronics">إلكترونيات</option><option value="cleaning">منظفات</option><option value="clothing">ملابس</option><option value="restaurant">مطعم</option><option value="other">نشاط آخر</option></select></label><button disabled={saving} className="rounded-xl bg-orange-500 px-5 py-3 font-bold text-white disabled:opacity-50 sm:col-span-2">{saving ? 'جارٍ الإنشاء...' : 'إنشاء وربط النشاط'}</button></form><section className="panel p-6"><h3 className="font-bold">الأنشطة المرتبطة بحسابك</h3>{loading ? <p className="mt-4 text-sm text-slate-500">جارٍ التحميل...</p> : businesses.length ? <div className="mt-4 grid gap-3 sm:grid-cols-2">{businesses.map((business) => <div key={business.id} className="rounded-xl border p-4"><p className="font-bold">{business.name}</p><p className="mt-1 text-sm text-slate-500">/{business.slug} · {business.business_type} · صلاحية {business.role}</p><div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => void copyStoreUrl(business.slug)} className="inline-flex items-center gap-2 rounded-lg bg-orange-500 px-3 py-2 text-xs font-semibold text-white">{copiedSlug === business.slug ? 'تم نسخ الرابط' : 'نسخ رابط المتجر'}<Copy size={14} /></button><a href={storeUrl(business.slug)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold text-slate-700">فتح المتجر<ExternalLink size={14} /></a></div><p className="mt-2 break-all text-xs text-slate-400">{storeUrl(business.slug)}</p></div>)}</div> : <p className="mt-4 text-sm text-slate-500">لم يتم ربط أي نشاط بهذا الحساب بعد.</p>}</section></section>;
 }
 
 function InventoryPage() {
