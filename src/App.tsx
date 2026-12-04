@@ -42,6 +42,7 @@ import {
 } from './data/mock';
 import type { OnlineOrder } from './pages/VisitorStore';
 import { supabase } from './lib/supabase';
+import OwnerLoginPage from './pages/OwnerLoginPage';
 
 type AppData = {
   products: Product[];
@@ -57,6 +58,8 @@ type AppData = {
   businesses: Business[];
   activeBusinessId: string | null;
   setActiveBusinessId: React.Dispatch<React.SetStateAction<string | null>>;
+  sessionUser: { id: string; email?: string } | null;
+  signOut: () => Promise<void>;
 };
 
 type Business = { id: string; name: string; slug: string; business_type: string; role: string };
@@ -136,6 +139,8 @@ export default function App() {
 }
 
 function AppStateLayout() {
+  const [sessionUser, setSessionUser] = useState<{ id: string; email?: string } | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [products, setProducts] = usePersistentState('hafez-products', initialProducts, (saved) => Array.isArray(saved)
     ? saved.map((product) => {
       const fallback = initialProducts.find((item) => item.id === product?.id);
@@ -154,6 +159,21 @@ function AppStateLayout() {
   const [sales, setSales] = useBusinessPersistentState('hafez-sales', activeBusinessId, initialSales);
   const [purchases, setPurchases] = useBusinessPersistentState('hafez-purchases', activeBusinessId, initialPurchases);
   const [settings, setSettings] = usePersistentState<StoreSettings>('hafez-store-settings', { storeName: 'حافظ للإلكترونيات الحديثة', storeTagline: 'كل ما تحتاجه من التقنية الحديثة', phone: '' });
+  const publicBusinessSlug = window.location.pathname.startsWith('/store/') ? window.location.pathname.split('/')[2] ?? null : null;
+
+  useEffect(() => {
+    if (!supabase) { setAuthLoading(false); return; }
+    void supabase.auth.getSession().then(({ data }) => {
+      const user = data.session?.user;
+      setSessionUser(user ? { id: user.id, email: user.email } : null);
+      setAuthLoading(false);
+    });
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      const user = session?.user;
+      setSessionUser(user ? { id: user.id, email: user.email } : null);
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
 
   useEffect(() => {
     if (!supabase || !window.location.pathname.startsWith('/admin')) return;
@@ -169,13 +189,29 @@ function AppStateLayout() {
   }, [activeBusinessId, setActiveBusinessId]);
 
   useEffect(() => {
-    if (!supabase || !activeBusinessId) return;
+    const client = supabase;
+    if (!client || (!activeBusinessId && !publicBusinessSlug)) return;
     let active = true;
-    void supabase.from('store_settings').select('store_name,store_tagline,phone').eq('business_id', activeBusinessId).maybeSingle().then(({ data }) => {
-      if (active && data) setSettings({ storeName: data.store_name, storeTagline: data.store_tagline, phone: data.phone ?? '' });
-    });
+    const load = async () => {
+      let businessId = activeBusinessId;
+      if (!businessId && publicBusinessSlug) {
+        const { data: stores, error } = await client.rpc('get_public_store', { p_business_slug: publicBusinessSlug });
+        const store = !error && Array.isArray(stores) ? stores[0] : null;
+        if (!store) return;
+        businessId = store.business_id;
+        if (active) setSettings({ storeName: store.store_name, storeTagline: store.store_tagline, phone: store.phone ?? '' });
+      }
+      if (!businessId) return;
+      const { data } = await client.from('store_settings').select('store_name,store_tagline,phone').eq('business_id', businessId).maybeSingle();
+      if (active && data && !publicBusinessSlug) setSettings({ storeName: data.store_name, storeTagline: data.store_tagline, phone: data.phone ?? '' });
+      if (active && publicBusinessSlug) {
+        const { data: publicAds } = await client.from('ads').select('id,type,url,title,duration_seconds,start_date,end_date,is_active').eq('business_id', businessId).eq('is_active', true).order('start_date');
+        if (publicAds) setAds(publicAds as Ad[]);
+      }
+    };
+    void load();
     return () => { active = false; };
-  }, [activeBusinessId, setSettings]);
+  }, [activeBusinessId, publicBusinessSlug, setAds, setSettings]);
 
   useEffect(() => {
     if (!supabase || !activeBusinessId || !window.location.pathname.startsWith('/admin')) return;
@@ -204,7 +240,7 @@ function AppStateLayout() {
       : supabase.rpc('get_public_products', { p_business_slug: businessSlug });
     void request.then(({ data, error }) => {
       if (!active || error) return;
-      if (!data?.length) return;
+      if (!data?.length) { setProducts([]); return; }
       setProducts((data as { id: number; name: string; category: string; barcode: string; price: number; cost: number; stock: number; spec: string; image_url?: string | null; video_url?: string | null }[]).map((row) => {
         const fallback = initialProducts.find((item) => item.id === row.id);
         return {
@@ -242,7 +278,11 @@ function AppStateLayout() {
     businesses,
     activeBusinessId,
     setActiveBusinessId,
+    sessionUser,
+    signOut: async () => { await supabase?.auth.signOut(); },
   };
+  if (authLoading && window.location.pathname.startsWith('/admin')) return <main className="grid min-h-screen place-items-center">جارٍ التحقق من الجلسة...</main>;
+  if (!sessionUser && window.location.pathname.startsWith('/admin')) return <OwnerLoginPage />;
   return <Outlet context={context} />;
 }
 
@@ -354,11 +394,11 @@ function AdminLayout() {
           <div className="flex items-center gap-3">
             {appData.businesses.length > 0 && <label className="flex items-center gap-2 text-xs font-semibold text-slate-600"><span className="hidden sm:inline">النشاط الحالي</span><select value={appData.activeBusinessId ?? ''} onChange={(event) => appData.setActiveBusinessId(event.target.value || null)} className="h-10 max-w-[180px] rounded-lg border border-slate-200 bg-white px-2 text-sm"><option value="" disabled>اختر النشاط</option>{appData.businesses.map((business) => <option key={business.id} value={business.id}>{business.name}</option>)}</select></label>}
             {activeBusiness && <span className="hidden rounded-full bg-orange-50 px-3 py-2 text-xs text-orange-700 md:inline">/{activeBusiness.slug}</span>}
-            <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">دخول مفتوح</span>
+            {appData.sessionUser?.email && <span className="hidden text-xs text-slate-500 md:inline">{appData.sessionUser.email}</span>}
+            <button onClick={() => void appData.signOut()} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700">تسجيل الخروج</button>
           </div>
         </header>
         <div className="mx-auto max-w-[1400px] space-y-5 p-4 sm:p-7">
-          <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900">تنبيه: لوحة الإدارة مفتوحة بدون تسجيل دخول؛ أي شخص يصل إلى هذا الرابط يستطيع استخدامها.</p>
           <Outlet context={appData} />
         </div>
       </main>
